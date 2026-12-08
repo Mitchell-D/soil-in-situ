@@ -60,6 +60,7 @@ def plot_timeseries(data, plot_spec, show=False, fig_path=None):
     for pane_idx, (ax, pane) in enumerate(zip(axes, panes)):
 
         y_groups = pane["y_groups"]
+        pane_handles,pane_labels = [],[]
 
         ax.set_title(pane.get("title", ""))
 
@@ -161,6 +162,25 @@ def plot_timeseries(data, plot_spec, show=False, fig_path=None):
                     axis="y",
                     alpha=group.get("grid_alpha", 0.3),
                     )
+
+            ## collect legend entries
+            h,l = group_ax.get_legend_handles_labels()
+            pane_handles.extend(h)
+            pane_labels.extend(l)
+
+        # Render combined per-pane legend on the topmost twinx axis.
+        if pane.get("legend", True) and pane_handles:
+            legend_spec = pane["legend"] \
+                    if isinstance(pane.get("legend"), dict) \
+                    else {}
+            group_ax.legend(
+                pane_handles,
+                pane_labels,
+                loc=legend_spec.get("loc", "upper right"),
+                ncol=legend_spec.get("ncol", 1),
+                fontsize=legend_spec.get("fontsize", "small"),
+                framealpha=legend_spec.get("framealpha", 0.8),
+                )
 
         # Pane-specific settings.
         if pane.get("grid", True):
