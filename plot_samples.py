@@ -1,18 +1,20 @@
 import pandas as pd
 import numpy as np
 import zarr
+import copy
 from pathlib import Path
 from datetime import datetime
+from pprint import pprint
 
 from plotting import plot_timeseries
 
 if __name__=="__main__":
-    zarr_path = Path("data/ismn-samples.zarr")
+    zarr_path = Path("data/ismn-precip-samples.zarr")
     #fig_dir = Path("figures/timeseries/all")
     #fig_dir = Path("figures/timeseries/southeast")
     fig_dir = Path("figures/samples/")
 
-    plot_sample_set = "samples-southeast-17h-0"
+    plot_sample_set = "pevent-southeast-r8-0"
     fig_dir = fig_dir.joinpath(plot_sample_set)
 
     plot_networks = [
@@ -34,7 +36,9 @@ if __name__=="__main__":
     plot_stations = None
 
     seed = 200007221750
-    plot_num_samples = 6
+    plot_num_samples = 2
+
+    sensor_y_buffer = .04
 
     save_figure = True
     show_figure = False
@@ -76,27 +80,35 @@ if __name__=="__main__":
 
     for nsk in plot_keys:
         zstn = zgrp[plot_sample_set][nsk]
-        coords = zstn.attrs["latlon"]
-        vlabels = zstn.attrs["labels"]
+        coords = zstn.attrs["source"]["latlon"]
 
         ## extract the data for a given number of samples
-        nsamples = min(zstn["data"].shape[0], plot_num_samples)
-        sixs = rng.choice(zstn["data"].shape[0], size=nsamples, replace=False)
-        data = zstn["data"][...][sixs]
-        times = zstn["times"][...][sixs]
+        nsamples = min(zstn["precip"].shape[0], plot_num_samples)
+        sixs = rng.choice(
+            zstn["precip"].shape[0],
+            size=nsamples,
+            replace=False,
+            )
+        x_precip = zstn["precip"][...][sixs]
+        x_times = zstn["times"][...][sixs]
+        x_sensor = zstn["sensors"][...][sixs]
+        x_sizes = zstn["slices"][...][sixs, 2]
+        x_sensor_info = zstn["sensor_ids"][...][sixs]
+        x_sensor_ixs = x_sensor_info[...,0]
+        x_depth_ixs = x_sensor_info[...,1]
+        l_sensor = zstn.attrs["sensor_labels"]
+        l_depth = zstn.attrs["depth_labels"]
+        pprint([
+            f"{x_precip.shape=}",
+            f"{x_times.shape=}",
+            f"{x_sensor.shape=}",
+            f"{x_sizes.shape=}",
+            f"{x_sensor_info.shape=}",
+            f"{x_sensor_ixs.shape=}",
+            f"{x_depth_ixs.shape=}",
+            ])
 
-        ## collect precip and soil moisture data (ordered by depth)
-        precip = data[..., vlabels.index("prcp_0_0")]
-        soilm_by_depth = {}
-        for vix,vk in enumerate(vlabels):
-            if vk.split("_")[0] != "soilm":
-                continue
-            d = zstn.attrs["sensor_depths"][vk]
-            if d not in soilm_by_depth.keys():
-                soilm_by_depth[d] = []
-            soilm_by_depth[d].append(vk)
-
-        pane_spec = [
+        parent_pane_spec = [
             {
                 "title":"Precipitation (mm)",
                 "height_ratio":1,
@@ -108,7 +120,7 @@ if __name__=="__main__":
                         "limits":[0, 20],
                         "series":[
                             {
-                                "key":"prcp_0_0",
+                                "key":"precip",
                                 "label":"Precipitation (mm)",
                                 "color":"blue",
                                 "linestyle":"-",
@@ -120,28 +132,89 @@ if __name__=="__main__":
                 },
             ]
 
-        for d,sdata in sorted(soilm_by_depth.items(), key=lambda v:v[0]):
-            pane_spec.append({
-                "title":f"Soil Moisture ({d*100} cm)",
-                "height_ratio":1,
-                "y_groups":[{
-                    "label":f"VSM ({d*100} cm)",
-                    "color":"black",
-                    "tick_position":"left",
-                    "limits":[0., .6],
-                    "series":[
-                        {
-                            "key":vk,
-                            "label":vk,
-                            "color":sensor_colors[cix],
-                            "linestyle":"-",
-                            "linewidth":1.2,
-                            }
-                        for cix,vk in enumerate(sdata)
-                        ],
-                    }],
-                })
+        for six in range(nsamples):
 
+            n = x_sizes[six]
+            data = {
+                "times":x_times[six,:n],
+                "precip":x_precip[six,:n],
+                }
+            depths_sensor_dict = {}
+            for src_ix,(dix,iix) in enumerate(zip(
+                    x_depth_ixs[six],
+                    x_sensor_ixs[six]
+                    )):
+                if np.isnan(iix):
+                    break
+                tmp_depth_label = l_depth[int(dix)]
+                tmp_sensor_label = l_sensor[int(iix)]
+                d = float(tmp_depth_label)
+                if d not in depths_sensor_dict.keys():
+                    depths_sensor_dict[d] = []
+                depths_sensor_dict[d].append(tmp_sensor_label)
+                data[tmp_sensor_label] = x_sensor[six, :n, src_ix]
+
+            df = pd.DataFrame(data)
+            df = df.set_index("times")
+
+            pane_spec = copy.deepcopy(parent_pane_spec)
+            for dk in sorted(depths_sensor_dict.keys()):
+                pane_spec.append({
+                    "title":f"Soil Moisture ({float(dk)*100} cm)",
+                    "height_ratio":1,
+                    "y_groups":[{
+                        "label":f"VSM ({float(dk)*100} cm)",
+                        "color":"black",
+                        "tick_position":"left",
+                        #"limits":[0., .6],
+                        "series":[],
+                        }],
+                    })
+
+                vmin = 99999999
+                vmax = -99999999
+                for cix,sk in enumerate(sorted(depths_sensor_dict[dk])):
+                    pane_spec[-1]["y_groups"][0]["series"].append({
+                        "key":sk,
+                        "label":sk,
+                        "color":sensor_colors[cix],
+                        "linestyle":"-",
+                        "linewidth":1.2,
+                        })
+                    if np.nanmin(df[sk]) < vmin:
+                        vmin = np.nanmin(df[sk])
+                    if np.nanmax(df[sk]) > vmax:
+                        vmax = np.nanmax(df[sk])
+                vmin -= sensor_y_buffer
+                vmax += sensor_y_buffer
+
+                pane_spec[-1]["y_groups"][0]["limits"] = [vmin, vmax]
+
+
+            tmp_fig_spec = fig_spec.copy()
+            tmp_fig_spec["title"] = tmp_fig_spec["title"].format(
+                    station_id=nsk.replace("_", " "),
+                    sample_index=sixs[six],
+                    coords=tuple(coords),
+                    )
+            fig_path = None if not save_figure else \
+                fig_dir.joinpath(
+                    f"sample_{plot_sample_set}_{nsk}_{sixs[six]}.png"
+                    )
+
+            plot_timeseries(
+                data=df,
+                plot_spec={
+                    "figure":tmp_fig_spec,
+                    "x":x_spec,
+                    "panes":pane_spec,
+                    },
+                fig_path=fig_path,
+                show=show_figure,
+                )
+
+
+    '''
         for six in range(nsamples):
             tmp_fig_spec = fig_spec.copy()
             tmp_fig_spec["title"] = tmp_fig_spec["title"].format(
@@ -169,3 +242,4 @@ if __name__=="__main__":
                 fig_path=fig_path,
                 show=show_figure,
                 )
+    '''

@@ -176,7 +176,7 @@ def get_station_samples(
 
     ## (sample, time, sensor)
     x_sensors = np.full(
-        (ns, max_num_hours, len(labels_sensors)),
+        (ns, max_num_hours, max_num_sensors),
         np.nan,
         dtype=np.float32
         )
@@ -184,7 +184,7 @@ def get_station_samples(
     ## for each sensor, record the index associated with its sensor label
     ## and depth. (sample, sensor, label | depth)
     x_sensor_id = np.full(
-        (ns, len(labels_sensors), 2),
+        (ns, max_num_sensors, 2),
         np.nan,
         dtype=np.float32,
         )
@@ -250,11 +250,12 @@ if __name__=="__main__":
     zarr_src_path = Path("data/ismn_19900101_20261202.zarr")
     zarr_out_path = Path("data/ismn-precip-samples.zarr")
 
-    extract_networks = [
-        "ARM",
-        "SCAN",
-        "USCRN",
-        ]
+    #extract_networks = [
+    #    "ARM",
+    #    "SCAN",
+    #    "USCRN",
+    #    ]
+    extract_networks = None
 
     exclude_stations = [
         "BeasleyLake",
@@ -263,10 +264,10 @@ if __name__=="__main__":
     lat_range = (24.607, 39.478)
     lon_range = (-94.148, -73.233)
 
-    sample_set = "samples-southeast-17h-0"
-    sample_notes = "ignoring samples with any NaN precip, less than 2 soil" + \
-        " moisture sensors above 100cm, and bypassing any soil moisture " + \
-        "sensors below 100cm. Samples also must have >2mm precip in one hour"
+    sample_set = "pevent-southeast-r8-0"
+    sample_notes = "precip-centered samples with valid sensor" + \
+            "data on both sides of precip maxima. peak radius 8, " + \
+            "and 25% nan allowed. Both good and suspect soil data allowed."
 
     ## minimum number of allowable samples to return for a station
     min_num_samples = 8
@@ -287,7 +288,7 @@ if __name__=="__main__":
     ## ISMN flags allowed to pass through for sensors
     allow_sensor_flags = ["G", "S"]
 
-    nworkers = 1
+    nworkers = 5
 
     """ ------------( end normal configuration )------------ """
 
