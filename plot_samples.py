@@ -14,7 +14,7 @@ if __name__=="__main__":
     #fig_dir = Path("figures/timeseries/southeast")
     fig_dir = Path("figures/samples/")
 
-    plot_sample_set = "pevent-southeast-r8-0"
+    plot_sample_set = "pevent-southeast-r8-1"
     fig_dir = fig_dir.joinpath(plot_sample_set)
 
     plot_networks = [
@@ -83,21 +83,23 @@ if __name__=="__main__":
         coords = zstn.attrs["source"]["latlon"]
 
         ## extract the data for a given number of samples
-        nsamples = min(zstn["precip"].shape[0], plot_num_samples)
+        l_sensor = zstn.attrs["sensor_labels"]
+        l_depths = zstn.attrs["depth_labels"]
+        l_forcings = zstn.attrs["forcing_labels"]
+        nsamples = min(zstn["forcings"].shape[0], plot_num_samples)
         sixs = rng.choice(
-            zstn["precip"].shape[0],
+            zstn["forcings"].shape[0],
             size=nsamples,
             replace=False,
             )
-        x_precip = zstn["precip"][...][sixs]
+        x_forcings = zstn["forcings"][...][sixs]
         x_times = zstn["times"][...][sixs]
         x_sensor = zstn["sensors"][...][sixs]
         x_sizes = zstn["slices"][...][sixs, 2]
         x_sensor_info = zstn["sensor_ids"][...][sixs]
         x_sensor_ixs = x_sensor_info[...,0]
         x_depth_ixs = x_sensor_info[...,1]
-        l_sensor = zstn.attrs["sensor_labels"]
-        l_depth = zstn.attrs["depth_labels"]
+        ix_precip = l_forcings.index("prcp_0_0")
         '''
         pprint([
             f"{x_precip.shape=}",
@@ -139,7 +141,7 @@ if __name__=="__main__":
             n = x_sizes[six]
             data = {
                 "times":x_times[six,:n],
-                "precip":x_precip[six,:n],
+                "precip":x_forcings[six,ix_precip,:n],
                 }
             depths_sensor_dict = {}
             for src_ix,(dix,iix) in enumerate(zip(
@@ -148,13 +150,13 @@ if __name__=="__main__":
                     )):
                 if np.isnan(iix):
                     break
-                tmp_depth_label = l_depth[int(dix)]
+                tmp_depth_label = l_depths[int(dix)]
                 tmp_sensor_label = l_sensor[int(iix)]
                 d = float(tmp_depth_label)
                 if d not in depths_sensor_dict.keys():
                     depths_sensor_dict[d] = []
                 depths_sensor_dict[d].append(tmp_sensor_label)
-                data[tmp_sensor_label] = x_sensor[six, :n, src_ix]
+                data[tmp_sensor_label] = x_sensor[six, src_ix, :n]
 
 
             df = pd.DataFrame(data)

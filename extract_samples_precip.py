@@ -11,6 +11,9 @@ def mp_get_station_samples(args):
 
 def get_station_samples(
         zarr_store_src, zarr_store_out, network_key, station_key, sample_set,
+        precip_key="prcp_0_0",
+        other_forcings_keys=[],
+        sensor_variables=["soilm"],
         peak_radius=8,
         radius_nan_threshold=.5,
         min_num_depths=2,
@@ -21,65 +24,81 @@ def get_station_samples(
     zarr_path = f"/{network_key}/{station_key}"
     zstn = zarr.open(zarr_store_src, path=zarr_path, mode="r")
 
+    ## make sure precip is present
+    if precip_key not in zstn.attrs["labels"]:
+        print(f"Ignoring station with no precip: {zarr_path}")
+        return None
+
+    ## make sure the sstation has enough distinct depths
+    if len(set(list(zip(*map(
+            lambda v:v.split("_"),
+            [
+                vk for vk in zstn.attrs["labels"]
+                if vk.split("_")[0] in sensor_variables
+                ]
+            )))[1])) < min_num_depths:
+        print(f"Ignoring station with too few soil sensors: {zarr_path}")
+        return None
+
+    ## check the validity of other forcing keys
+    for vk in other_forcings_keys:
+        if vk not in zstn.attrs["labels"]:
+            print(f"forcing {vk} not in {zarr_path}; skipping.")
+            return None
+        var_id,_,_ = vk.split("_")
+        assert var_id not in ["prcp", *sensor_variables], \
+            "additional forcings can't be precipitation or a sensor variable"
+
+    ## extract sensor, forcing, and precip data, as well as time
     ## only keep precip and soil moisture above 1m depth
     depths = [
         zstn.attrs["sensor_depths"][vk]
         for vk in zstn.attrs["labels"]
         ]
-    vixs,vlabels = zip(*[
+    vixs_sensors,labels_sensors = zip(*[
         (vix,"_".join((vk,lk,nk)))
         for vix,(vk,lk,nk) in enumerate(map(
             lambda v:v.split("_"),
             zstn.attrs["labels"]
             ))
-        if vk in ["prcp", "soilm"]
+        if vk in sensor_variables
         and max(depths[vix]) <= 1
         ])
+    sensors = zstn["data"][...][:,vixs_sensors]
+    flags_sensors = zstn["flags"][...][:,vixs_sensors,0]
 
-    ## make sure precip is present
-    if "prcp_0_0" not in vlabels:
-        print(f"Ignoring station with no precip: {zarr_path}")
-        return None
-    if len(set(list(zip(*map(
-            lambda v:v.split("_"),
-            [vk for vk in vlabels if vk.split("_")[0] == "soilm"]
-            )))[1])) < min_num_depths:
-        print(f"Ignoring station with too few soil sensors: {zarr_path}")
-        return None
+    vixs_forcings = [
+        zstn.attrs["labels"].index(vk)
+        for vk in other_forcings_keys
+        ]
+    labels_forcings = other_forcings_keys
+    forcings = zstn["data"][...][:,vixs_forcings]
+    flags_forcings = zstn["flags"][...][:,vixs_forcings,0]
 
-    vix_precip = vlabels.index("prcp_0_0")
+    vix_precip = zstn.attrs["labels"].index(precip_key)
+    precip = zstn["data"][...][:,vix_precip]
+    flags_precip = zstn["flags"][...][:,vix_precip,0]
 
-
-    data = zstn["data"][...][:,vixs]
-    flags = zstn["flags"][...][:,vixs,0]
     times = zstn["times"][...]
-
-
-    precip = data[:,vix_precip]
-    pflags = flags[:,vix_precip]
 
     ## apply flagging rules to precipitation
     m_pflag = np.full(precip.size, False)
     for apf in allow_precip_flags:
-        m_pflag |= (pflags == apf)
+        m_pflag |= (flags_precip == apf)
     precip[~m_pflag] = np.nan
 
     ## arrange sensor values by depth and sensor key, and apply masking rules
-    vix_soilm,vk_soilm = zip(*[
-        (vix,vk) for vix,vk in enumerate(vlabels)
-        if vk.split("_")[0] == "soilm"
-        ])
     soilm_by_depth = {}
-    for vix,vk in zip(vix_soilm,vk_soilm):
+    for vix,vk in enumerate(labels_sensors):
         d = float(np.average(zstn.attrs["sensor_depths"][vk]))
         if d not in soilm_by_depth.keys():
             soilm_by_depth[d] = {}
-        sdata = data[:,vix]
+        sdata = sensors[:,vix]
 
         ## apply masking rules by the flags allowed
         m_sflag = np.full(sdata.size, False)
         for asf in allow_sensor_flags:
-            m_sflag |= (flags[:,vix] == asf)
+            m_sflag |= (flags_sensors[:,vix] == asf)
         sdata[~m_sflag] = np.nan
 
         soilm_by_depth[d][vk] = sdata
@@ -109,8 +128,11 @@ def get_station_samples(
     sample_precip = []
     sample_slice = []
     sample_sensors = []
+    sample_forcings = []
     sample_times = []
-    sample_flags = []
+    sample_flags_forcings = []
+    sample_flags_sensors = []
+    sample_flags_precip = []
     max_num_sensors = -1
     max_num_hours = -1
     valid_depths = set()
@@ -122,7 +144,9 @@ def get_station_samples(
         ## exclude sequences with NaN precip
         ## could do this in sample splitting
         sprecip = precip[six0:sixf]
-        sflags = flags[six0:sixf]
+        sflags = flags_sensors[six0:sixf]
+        fflags = flags_forcings[six0:sixf]
+        pflags = flags_precip[six0:sixf]
         stimes = times[six0:sixf]
         if np.any(np.isnan(sprecip)):
             #m_exclude[i] = True
@@ -150,8 +174,13 @@ def get_station_samples(
             sample_precip.append(p)
             sample_slice.append((six0+ix0, six0+ixf, ixf-ix0))
             sample_sensors.append(s)
+            sample_forcings.append(
+                forcings[six0+ix0:six0+ixf]
+                )
             sample_times.append(stimes[ix0:ixf])
-            sample_flags.append(sflags[ix0:ixf])
+            sample_flags_sensors.append(sflags[ix0:ixf])
+            sample_flags_forcings.append(fflags[ix0:ixf])
+            sample_flags_precip.append(pflags[ix0:ixf])
             valid_depths.update(set(s.keys()))
             cur_sensors = [
                 k for dk in s.keys()
@@ -174,9 +203,15 @@ def get_station_samples(
         dtype=np.float32,
         )
 
+    x_forcings = np.full(
+        (ns, forcings.shape[-1], max_num_hours),
+        np.nan,
+        dtype=np.float32,
+        )
+
     ## (sample, time, sensor)
     x_sensors = np.full(
-        (ns, max_num_hours, max_num_sensors),
+        (ns, max_num_sensors, max_num_hours),
         np.nan,
         dtype=np.float32
         )
@@ -195,11 +230,18 @@ def get_station_samples(
     ## hourly timestamps for each sample
     x_times = np.empty((ns, max_num_hours), dtype="M8[h]")
 
-    x_flags = np.full((ns, max_num_hours), "", dtype=str)
+    x_flags_sensors = np.full(
+        (ns, max_num_sensors, max_num_hours), "", dtype=str
+        )
+    x_flags_forcings = np.full(
+        (ns, forcings.shape[-1], max_num_hours), "", dtype=str
+        )
+    x_flags_precip = np.full((ns, 1, max_num_hours), "", dtype=str)
 
-    for six,(p,slc,sensors,t,flg) in enumerate(zip(
+    for six,(p,slc,sdict,frc,t,sflg,fflg,pflg) in enumerate(zip(
             sample_precip, sample_slice, sample_sensors,
-            sample_times, sample_flags,
+            sample_forcings, sample_times,
+            sample_flags_sensors, sample_flags_forcings, sample_flags_precip,
             )):
 
         x_slices[six] = np.array(slc)
@@ -209,16 +251,20 @@ def get_station_samples(
         x_precip[six,:n] = p
         ## load timestamp data
         x_times[six,:n] = t
+        x_forcings[six,:,:n] = frc.T ## (sample, variable, time)
+        x_flags_forcings[six,:,:n] = fflg.T
+        x_flags_precip[six,:,:n] = pflg
 
         ## load sensor and sensor id data
         i = 0
-        for dk in sensors.keys():
-            for sk in sensors[dk].keys():
-                x_sensors[six, :n, i] = sensors[dk][sk]
+        for dk in sdict.keys():
+            for sk in sdict[dk].keys():
+                x_sensors[six, i, :n] = sdict[dk][sk]
                 depth_id = labels_depths.index(dk)
                 sensor_id = labels_sensors.index(sk)
                 x_sensor_id[six, i, 0] = sensor_id
                 x_sensor_id[six, i, 1] = depth_id
+                x_flags_sensors[six,i,:n] = sflg[:,sensor_id]
                 i += 1
 
     zout = zarr.open(zarr_store_out, path=sample_set, mode="a")
@@ -229,14 +275,22 @@ def get_station_samples(
     zout[skey].attrs.update({
         "sensor_labels":labels_sensors,
         "depth_labels":labels_depths,
+        "forcing_labels":[precip_key, *labels_forcings],
         "source":dict(zstn.attrs),
         })
     zout[skey].create_array("times", data=x_times)
     zout[skey].create_array("sensors", data=x_sensors)
-    zout[skey].create_array("flags", data=x_flags)
+    zout[skey].create_array("flags_sensors", data=x_flags_sensors)
     zout[skey].create_array("slices", data=x_slices)
     zout[skey].create_array("sensor_ids", data=x_sensor_id)
-    zout[skey].create_array("precip", data=x_precip)
+
+    ## concatenate precip to forcings
+    x_forcings = np.concatenate([x_precip[:,None], x_forcings ], axis=1)
+    x_flags_forcings = np.concatenate([
+        x_flags_precip, x_flags_forcings
+        ], axis=1)
+    zout[skey].create_array("forcings", data=x_forcings)
+    zout[skey].create_array("flags_forcings", data=x_flags_forcings)
 
     nmax = -1
     for i,s in enumerate(x_slices[:,2]):
@@ -264,7 +318,7 @@ if __name__=="__main__":
     lat_range = (24.607, 39.478)
     lon_range = (-94.148, -73.233)
 
-    sample_set = "pevent-southeast-r8-0"
+    sample_set = "pevent-southeast-r8-1"
     sample_notes = "precip-centered samples with valid sensor" + \
             "data on both sides of precip maxima. peak radius 8, " + \
             "and 25% nan allowed. Both good and suspect soil data allowed."
@@ -287,6 +341,9 @@ if __name__=="__main__":
 
     ## ISMN flags allowed to pass through for sensors
     allow_sensor_flags = ["G", "S"]
+
+    precip_key = "prcp_0_0"
+    other_forcings_keys = ["tair_0_0"]
 
     nworkers = 5
 
@@ -316,6 +373,8 @@ if __name__=="__main__":
                 "zarr_store_out":zarr_out_path,
                 "network_key":nk,
                 "station_key":sk,
+                "precip_key":precip_key,
+                "other_forcings_keys":other_forcings_keys,
                 "sample_set":sample_set,
                 "peak_radius":peak_radius,
                 "radius_nan_threshold":radius_nan_threshold,
