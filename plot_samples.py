@@ -36,7 +36,7 @@ if __name__=="__main__":
     plot_stations = None
 
     seed = 200007221750
-    plot_num_samples = 2
+    plot_num_samples = 4
 
     sensor_y_buffer = .04
 
@@ -98,6 +98,7 @@ if __name__=="__main__":
         x_depth_ixs = x_sensor_info[...,1]
         l_sensor = zstn.attrs["sensor_labels"]
         l_depth = zstn.attrs["depth_labels"]
+        '''
         pprint([
             f"{x_precip.shape=}",
             f"{x_times.shape=}",
@@ -107,6 +108,7 @@ if __name__=="__main__":
             f"{x_sensor_ixs.shape=}",
             f"{x_depth_ixs.shape=}",
             ])
+        '''
 
         parent_pane_spec = [
             {
@@ -154,9 +156,11 @@ if __name__=="__main__":
                 depths_sensor_dict[d].append(tmp_sensor_label)
                 data[tmp_sensor_label] = x_sensor[six, :n, src_ix]
 
+
             df = pd.DataFrame(data)
             df = df.set_index("times")
 
+            nsensors = 0
             pane_spec = copy.deepcopy(parent_pane_spec)
             for dk in sorted(depths_sensor_dict.keys()):
                 pane_spec.append({
@@ -185,11 +189,17 @@ if __name__=="__main__":
                         vmin = np.nanmin(df[sk])
                     if np.nanmax(df[sk]) > vmax:
                         vmax = np.nanmax(df[sk])
+                    nsensors += 1
                 vmin -= sensor_y_buffer
                 vmax += sensor_y_buffer
 
                 pane_spec[-1]["y_groups"][0]["limits"] = [vmin, vmax]
 
+            print(
+                "times:", n,
+                "depths:", len(depths_sensor_dict.keys()),
+                "sensors:", nsensors,
+                )
 
             tmp_fig_spec = fig_spec.copy()
             tmp_fig_spec["title"] = tmp_fig_spec["title"].format(
