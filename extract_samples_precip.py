@@ -5,6 +5,7 @@ from datetime import datetime,timedelta
 from multiprocessing import Pool
 
 from hourly_sample_cleanup import process_precipitation_sample
+from hourly_sample_cleanup import find_precipitation_peaks
 
 def mp_get_station_samples(args):
     return args,get_station_samples(**args)
@@ -19,10 +20,11 @@ def get_station_samples(
         min_num_depths=2,
         allow_precip_flags=["G"],
         allow_sensor_flags=["G", "S"],
+        overwrite=False,
         ):
     """ """
     zarr_path = f"/{network_key}/{station_key}"
-    zstn = zarr.open(zarr_store_src, path=zarr_path, mode="r")
+    zstn = zarr.open(zarr_store_src, path=zarr_path, mode="a")
 
     ## make sure precip is present
     if precip_key not in zstn.attrs["labels"]:
@@ -48,6 +50,21 @@ def get_station_samples(
         var_id,_,_ = vk.split("_")
         assert var_id not in ["prcp", *sensor_variables], \
             "additional forcings can't be precipitation or a sensor variable"
+
+    ## create a group in the zarr tree for this sample set.
+    if "samples" not in zstn.keys():
+        zstn.create_group("samples")
+    if sample_set in zstn["samples"].keys():
+        if overwrite:
+            del zstn["samples"][sample_set]
+        else:
+            print(
+                "skipping station with existing sample set",
+                network_key, station_key, sample_set,
+                )
+            return None
+
+    zsamp = zstn["samples"].create_group(sample_set)
 
     ## extract sensor, forcing, and precip data, as well as time
     ## only keep precip and soil moisture above 1m depth
@@ -124,8 +141,8 @@ def get_station_samples(
     sixs0 = np.where(pdiff == 1)[0]
     sixsf = np.where(pdiff == -1)[0]
 
-
     sample_precip = []
+    sample_peak_dist = []
     sample_slice = []
     sample_sensors = []
     sample_forcings = []
@@ -140,7 +157,6 @@ def get_station_samples(
     for i in range(sixs0.size):
         six0 = sixs0[i]
         sixf = sixsf[i] + 1
-
         ## exclude sequences with NaN precip
         ## could do this in sample splitting
         sprecip = precip[six0:sixf]
@@ -148,6 +164,7 @@ def get_station_samples(
         fflags = flags_forcings[six0:sixf]
         pflags = flags_precip[six0:sixf]
         stimes = times[six0:sixf]
+
         if np.any(np.isnan(sprecip)):
             #m_exclude[i] = True
             continue
@@ -181,6 +198,18 @@ def get_station_samples(
             sample_flags_sensors.append(sflags[ix0:ixf])
             sample_flags_forcings.append(fflags[ix0:ixf])
             sample_flags_precip.append(pflags[ix0:ixf])
+
+            peak_ixs = find_precipitation_peaks(p)
+
+            dist = np.full((ixf-ix0,), 9999, dtype=np.uint16)
+            for pix in peak_ixs:
+                dist[pix] = 0
+            for ix in range(1, ixf-ix0):
+                dist[ix] = min(dist[ix], dist[ix-1]+1)
+            for ix in range((ixf-ix0)-2, -1, -1):
+                dist[ix] = min(dist[ix], dist[ix+1]+1)
+            sample_peak_dist.append(dist)
+
             valid_depths.update(set(s.keys()))
             cur_sensors = [
                 k for dk in s.keys()
@@ -213,7 +242,13 @@ def get_station_samples(
     x_sensors = np.full(
         (ns, max_num_sensors, max_num_hours),
         np.nan,
-        dtype=np.float32
+        dtype=np.float32,
+        )
+
+    x_peak_distance = np.full(
+        (ns, max_num_hours),
+        np.nan,
+        dtype=np.float32,
         )
 
     ## for each sensor, record the index associated with its sensor label
@@ -238,9 +273,9 @@ def get_station_samples(
         )
     x_flags_precip = np.full((ns, 1, max_num_hours), "", dtype=str)
 
-    for six,(p,slc,sdict,frc,t,sflg,fflg,pflg) in enumerate(zip(
+    for six,(p,slc,sdict,frc,t,pdist,sflg,fflg,pflg) in enumerate(zip(
             sample_precip, sample_slice, sample_sensors,
-            sample_forcings, sample_times,
+            sample_forcings, sample_times,sample_peak_dist,
             sample_flags_sensors, sample_flags_forcings, sample_flags_precip,
             )):
 
@@ -254,6 +289,7 @@ def get_station_samples(
         x_forcings[six,:,:n] = frc.T ## (sample, variable, time)
         x_flags_forcings[six,:,:n] = fflg.T
         x_flags_precip[six,:,:n] = pflg
+        x_peak_distance[six,:n] = pdist
 
         ## load sensor and sensor id data
         i = 0
@@ -267,6 +303,30 @@ def get_station_samples(
                 x_flags_sensors[six,i,:n] = sflg[:,sensor_id]
                 i += 1
 
+    zsamp.attrs.update({
+        "labels":{
+            "sensor":labels_sensors,
+            "depth":labels_depths,
+            "forcing":[precip_key, *labels_forcings],
+            },
+        "source":dict(zstn.attrs),
+        })
+    zsamp.create_array("times", data=x_times)
+    zsamp.create_array("sensors", data=x_sensors)
+    zsamp.create_array("flags_sensors", data=x_flags_sensors)
+    zsamp.create_array("slices", data=x_slices)
+    zsamp.create_array("sensor_ids", data=x_sensor_id)
+
+    ## concatenate precip to forcings
+    x_forcings = np.concatenate([x_precip[:,None], x_forcings ], axis=1)
+    x_flags_forcings = np.concatenate([
+        x_flags_precip, x_flags_forcings
+        ], axis=1)
+    zsamp.create_array("forcings", data=x_forcings)
+    zsamp.create_array("flags_forcings", data=x_flags_forcings)
+    zsamp.create_array("peak_distance", data=x_peak_distance)
+
+    '''
     zout = zarr.open(zarr_store_out, path=sample_set, mode="a")
     skey = "_".join((network_key, station_key))
     if skey in zout.keys():
@@ -298,6 +358,7 @@ def get_station_samples(
         if cur_nans > nmax:
             nmax = cur_nans
 
+    '''
     return x_times.shape
 
 if __name__=="__main__":
@@ -318,20 +379,20 @@ if __name__=="__main__":
     lat_range = (24.607, 39.478)
     lon_range = (-94.148, -73.233)
 
-    sample_set = "pevent-southeast-r8-1"
+    sample_set = "pevent-southeast-r4-0"
     sample_notes = "precip-centered samples with valid sensor" + \
-            "data on both sides of precip maxima. peak radius 8, " + \
-            "and 25% nan allowed. Both good and suspect soil data allowed."
+            "data on both sides of precip maxima. peak radius 4, " + \
+            "and 50% nan allowed. Both good and suspect soil data allowed."
 
     ## minimum number of allowable samples to return for a station
     min_num_samples = 8
     ## hours before or after a precipitation peak to check for valid values,
     ## and number of dry hours that must precede precipitation events.
-    peak_radius = 8
+    peak_radius = 4
 
     ## maximum fraction of sensor values allowed to be NaN within peak_radius
     ## of a precipitation maximum.
-    radius_nan_threshold = .25
+    radius_nan_threshold = .5
 
     ## minimum number of different depths that must have valid sensors
     min_num_depths = 2
@@ -343,9 +404,11 @@ if __name__=="__main__":
     allow_sensor_flags = ["G", "S"]
 
     precip_key = "prcp_0_0"
-    other_forcings_keys = ["tair_0_0"]
+    other_forcings_keys = ["tair_0_0", "tsoil_0_0"]
 
-    nworkers = 5
+    overwrite_prev_samples = True
+
+    nworkers = 6
 
     """ ------------( end normal configuration )------------ """
 
@@ -381,6 +444,7 @@ if __name__=="__main__":
                 "min_num_depths":min_num_depths,
                 "allow_precip_flags":allow_precip_flags,
                 "allow_sensor_flags":allow_sensor_flags,
+                "overwrite":overwrite_prev_samples,
                 })
 
     zgrp_out = zarr.open(zarr_out_path, mode="a")

@@ -9,12 +9,13 @@ from pprint import pprint
 from plotting import plot_timeseries
 
 if __name__=="__main__":
-    zarr_path = Path("data/ismn-precip-samples.zarr")
+    #zarr_path = Path("data/ismn-precip-samples.zarr")
+    zarr_path = Path("data/ismn_19900101_20261202.zarr")
     #fig_dir = Path("figures/timeseries/all")
     #fig_dir = Path("figures/timeseries/southeast")
     fig_dir = Path("figures/samples/")
 
-    plot_sample_set = "pevent-southeast-r8-1"
+    plot_sample_set = "pevent-southeast-r4-0"
     fig_dir = fig_dir.joinpath(plot_sample_set)
 
     plot_networks = [
@@ -35,6 +36,8 @@ if __name__=="__main__":
         ]
     plot_stations = None
 
+    mask_radius = 2
+
     seed = 200007221750
     plot_num_samples = 4
 
@@ -46,7 +49,8 @@ if __name__=="__main__":
     fig_spec = {
         "figsize":(16,9),
         "share_x":True,
-        "title":"{station_id} {coords} sample: {sample_index}",
+        "title":"{station_id} {coords} sample: {sample_index}" + \
+                "\nmask radius: {mask_radius}",
         "constrained_layout":False,
         }
 
@@ -57,11 +61,14 @@ if __name__=="__main__":
         }
 
     sensor_colors = [
-        "red", "green", "orange", "cyan", "magenta", "gold", "maroon",
-        "slategrey", "navy", "black", "sandybrown", "palegreen",
+        "black", "green", "navy", "orange", "cyan", "magenta", "gold",
+        "slategrey", "maroon", "sandybrown", "black", "palegreen", "red",
         ]
 
     """ ------------( end normal configuration )------------ """
+
+    if mask_radius is None:
+        mask_radius = -1
 
     fig_dir.mkdir(parents=True, exist_ok=True)
 
@@ -70,22 +77,26 @@ if __name__=="__main__":
     zgrp = zarr.open(zarr_path, mode="r")
 
     plot_keys = []
-    for nsk in zgrp[plot_sample_set].keys():
-        nk,sk = nsk.split("_")
+    for nk in zgrp.keys():
         if not plot_networks is None and nk not in plot_networks:
             continue
-        if not plot_stations is None and sk not in plot_stations:
-            continue
-        plot_keys.append(nsk)
+        for sk in zgrp[nk].keys():
+            if not plot_stations is None and sk not in plot_stations:
+                continue
+            if "samples" not in zgrp[nk][sk].keys():
+                continue
+            if plot_sample_set not in zgrp[nk][sk]["samples"].keys():
+                continue
+            plot_keys.append((nk, sk))
 
-    for nsk in plot_keys:
-        zstn = zgrp[plot_sample_set][nsk]
-        coords = zstn.attrs["source"]["latlon"]
+    for nk,stk in plot_keys:
+        zstn = zgrp[nk][stk]["samples"][plot_sample_set]
+        coords = zgrp[nk][stk].attrs["latlon"]
 
         ## extract the data for a given number of samples
-        l_sensor = zstn.attrs["sensor_labels"]
-        l_depths = zstn.attrs["depth_labels"]
-        l_forcings = zstn.attrs["forcing_labels"]
+        l_sensor = zstn.attrs["labels"]["sensor"]
+        l_depths = zstn.attrs["labels"]["depth"]
+        l_forcings = zstn.attrs["labels"]["forcing"]
         nsamples = min(zstn["forcings"].shape[0], plot_num_samples)
         sixs = rng.choice(
             zstn["forcings"].shape[0],
@@ -95,6 +106,7 @@ if __name__=="__main__":
         x_forcings = zstn["forcings"][...][sixs]
         x_times = zstn["times"][...][sixs]
         x_sensor = zstn["sensors"][...][sixs]
+        x_dist = zstn["peak_distance"][...][sixs]
         x_sizes = zstn["slices"][...][sixs, 2]
         x_sensor_info = zstn["sensor_ids"][...][sixs]
         x_sensor_ixs = x_sensor_info[...,0]
@@ -156,7 +168,17 @@ if __name__=="__main__":
                 if d not in depths_sensor_dict.keys():
                     depths_sensor_dict[d] = []
                 depths_sensor_dict[d].append(tmp_sensor_label)
-                data[tmp_sensor_label] = x_sensor[six, src_ix, :n]
+                dist = x_dist[six, :n]
+
+                m_dist = dist < mask_radius
+                data[tmp_sensor_label] = np.where(
+                    ~m_dist, x_sensor[six, src_ix, :n], np.nan,
+                    )
+
+                m_dist = dist < mask_radius+1
+                data[tmp_sensor_label+"_masked"] = np.where(
+                    m_dist, x_sensor[six, src_ix, :n], np.nan,
+                    )
 
 
             df = pd.DataFrame(data)
@@ -185,11 +207,22 @@ if __name__=="__main__":
                         "label":sk,
                         "color":sensor_colors[cix],
                         "linestyle":"-",
-                        "linewidth":1.2,
+                        "linewidth":1.6,
+                        })
+                    pane_spec[-1]["y_groups"][0]["series"].append({
+                        "key":sk+"_masked",
+                        "label":"masked "+sk,
+                        "color":sensor_colors[-1*(cix+1)],
+                        "linestyle":"--",
+                        "linewidth":1.6,
                         })
                     if np.nanmin(df[sk]) < vmin:
                         vmin = np.nanmin(df[sk])
                     if np.nanmax(df[sk]) > vmax:
+                        vmax = np.nanmax(df[sk])
+                    if np.nanmin(df[sk+"_masked"]) < vmin:
+                        vmin = np.nanmin(df[sk])
+                    if np.nanmax(df[sk+"_masked"]) > vmax:
                         vmax = np.nanmax(df[sk])
                     nsensors += 1
                 vmin -= sensor_y_buffer
@@ -205,13 +238,14 @@ if __name__=="__main__":
 
             tmp_fig_spec = fig_spec.copy()
             tmp_fig_spec["title"] = tmp_fig_spec["title"].format(
-                    station_id=nsk.replace("_", " "),
+                    station_id=f"{nk} {stk}",
                     sample_index=sixs[six],
                     coords=tuple(coords),
+                    mask_radius=mask_radius,
                     )
             fig_path = None if not save_figure else \
                 fig_dir.joinpath(
-                    f"sample_{plot_sample_set}_{nsk}_{sixs[six]}.png"
+                    f"sample_{plot_sample_set}_{nk}_{stk}_{sixs[six]}.png"
                     )
 
             plot_timeseries(
