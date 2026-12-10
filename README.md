@@ -93,6 +93,19 @@ has the following fields:
   their data, which includes climate class, full sensor names, soil
   properties, etc.
 
+## model architecture thoughts
+
+To ensure physical consistency, I'd prefer to learn individual
+trajectories as the forward (and/or backward) difference from an
+observed anchor state.
+
+Forward difference has the potential to be very noisy, and there
+isn't a guarantee that the final timestep will be near the ending
+observation state.
+
+Claude recommends adding a process noise variable to the transition
+(as in Neural SDE; stochastic differential equation).
+
 [1]:https://pypi.org/project/ismn/
 [2]:https://ismn.earth/en/dataviewer
 [3]:info/ISMN_qualityflags_description.txt

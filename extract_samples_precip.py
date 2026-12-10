@@ -379,20 +379,20 @@ if __name__=="__main__":
     lat_range = (24.607, 39.478)
     lon_range = (-94.148, -73.233)
 
-    sample_set = "pevent-southeast-r4-0"
+    sample_set = "pevent-southeast-r8-1"
     sample_notes = "precip-centered samples with valid sensor" + \
-            "data on both sides of precip maxima. peak radius 4, " + \
-            "and 50% nan allowed. Both good and suspect soil data allowed."
+            "data on both sides of precip maxima. peak radius 8, " + \
+            "and 30% nan allowed. All flags but missing allowed."
 
     ## minimum number of allowable samples to return for a station
     min_num_samples = 8
     ## hours before or after a precipitation peak to check for valid values,
     ## and number of dry hours that must precede precipitation events.
-    peak_radius = 4
+    peak_radius = 8
 
     ## maximum fraction of sensor values allowed to be NaN within peak_radius
     ## of a precipitation maximum.
-    radius_nan_threshold = .5
+    radius_nan_threshold = .3
 
     ## minimum number of different depths that must have valid sensors
     min_num_depths = 2
@@ -401,7 +401,7 @@ if __name__=="__main__":
     allow_precip_flags = ["G"]
 
     ## ISMN flags allowed to pass through for sensors
-    allow_sensor_flags = ["G", "S"]
+    allow_sensor_flags = ["G", "S", "C"]
 
     precip_key = "prcp_0_0"
     other_forcings_keys = ["tair_0_0", "tsoil_0_0"]

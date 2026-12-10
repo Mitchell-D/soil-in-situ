@@ -15,7 +15,8 @@ if __name__=="__main__":
     #fig_dir = Path("figures/timeseries/southeast")
     fig_dir = Path("figures/samples/")
 
-    plot_sample_set = "pevent-southeast-r4-0"
+    #plot_sample_set = "pevent-southeast-r6-0"
+    plot_sample_set = "pevent-southeast-r8-1"
     fig_dir = fig_dir.joinpath(plot_sample_set)
 
     plot_networks = [
@@ -39,7 +40,7 @@ if __name__=="__main__":
     mask_radius = 2
 
     seed = 200007221750
-    plot_num_samples = 4
+    plot_num_samples = 8
 
     sensor_y_buffer = .04
 
@@ -109,6 +110,7 @@ if __name__=="__main__":
         x_dist = zstn["peak_distance"][...][sixs]
         x_sizes = zstn["slices"][...][sixs, 2]
         x_sensor_info = zstn["sensor_ids"][...][sixs]
+        x_sflags = zstn["flags_sensors"][...][sixs]
         x_sensor_ixs = x_sensor_info[...,0]
         x_depth_ixs = x_sensor_info[...,1]
         ix_precip = l_forcings.index("prcp_0_0")
@@ -170,16 +172,55 @@ if __name__=="__main__":
                 depths_sensor_dict[d].append(tmp_sensor_label)
                 dist = x_dist[six, :n]
 
+                m_flagd = (x_sflags[six, src_ix, :n] == "D") \
+                        & np.isfinite(x_sensor[six, src_ix, :n])
+                m_flagc = (x_sflags[six, src_ix, :n] == "C") \
+                        & np.isfinite(x_sensor[six, src_ix, :n])
+
                 m_dist = dist < mask_radius
+                m_mask = m_dist & ~m_flagd & ~m_flagc
+                tmp_mask = np.convolve(
+                    m_mask.astype(int),
+                    np.array([True, True]).astype(int),
+                    mode="valid"
+                    ) > 0
+                m_mask_expand = m_mask.copy()
+                m_mask_expand[1:] = tmp_mask
+                m_mask_expand[:-1] |= tmp_mask
+
+                tmp_flagc = np.convolve(
+                    m_flagc.astype(int),
+                    np.array([True, True]).astype(int),
+                    mode="valid"
+                    ) > 0
+                m_flagc[1:] = tmp_flagc
+                m_flagc[:-1] |= tmp_flagc
+
+                tmp_flagd = np.convolve(
+                    m_flagd.astype(int),
+                    np.array([True, True]).astype(int),
+                    mode="valid"
+                    ) > 0
+                m_flagd[1:] = tmp_flagd
+                m_flagd[:-1] |= tmp_flagd
+
                 data[tmp_sensor_label] = np.where(
-                    ~m_dist, x_sensor[six, src_ix, :n], np.nan,
+                    ~m_mask, x_sensor[six, src_ix, :n], np.nan,
                     )
 
-                m_dist = dist < mask_radius+1
                 data[tmp_sensor_label+"_masked"] = np.where(
-                    m_dist, x_sensor[six, src_ix, :n], np.nan,
+                    m_mask_expand, x_sensor[six, src_ix, :n], np.nan,
                     )
 
+                if np.any(m_flagd):
+                    data[tmp_sensor_label+"_d_flag"] = np.where(
+                        m_flagd, x_sensor[six, src_ix, :n], np.nan,
+                        )
+
+                if np.any(m_flagc):
+                    data[tmp_sensor_label+"_c_flag"] = np.where(
+                        m_flagc, x_sensor[six, src_ix, :n], np.nan,
+                        )
 
             df = pd.DataFrame(data)
             df = df.set_index("times")
@@ -203,19 +244,49 @@ if __name__=="__main__":
                 vmax = -99999999
                 for cix,sk in enumerate(sorted(depths_sensor_dict[dk])):
                     pane_spec[-1]["y_groups"][0]["series"].append({
-                        "key":sk,
-                        "label":sk,
-                        "color":sensor_colors[cix],
-                        "linestyle":"-",
-                        "linewidth":1.6,
-                        })
-                    pane_spec[-1]["y_groups"][0]["series"].append({
                         "key":sk+"_masked",
                         "label":"masked "+sk,
                         "color":sensor_colors[-1*(cix+1)],
                         "linestyle":"--",
                         "linewidth":1.6,
                         })
+
+                    flag_key = sk + "_c_flag"
+                    if flag_key in df.keys():
+                        pane_spec[-1]["y_groups"][0]["series"].append({
+                            "key":flag_key,
+                            "label":"implausible "+sk,
+                            "color":sensor_colors[-1*(cix+2)],
+                            "linestyle":":",
+                            "linewidth":1.6,
+                            })
+                        if np.nanmin(df[sk]) < vmin:
+                            vmin = np.nanmin(df[flag_key])
+                        if np.nanmax(df[sk]) > vmax:
+                            vmax = np.nanmax(df[flag_key])
+
+                    flag_key = sk + "_d_flag"
+                    if flag_key in df.keys():
+                        pane_spec[-1]["y_groups"][0]["series"].append({
+                            "key":flag_key,
+                            "label":"dubious "+sk,
+                            "color":sensor_colors[-1*(cix+3)],
+                            "linestyle":":",
+                            "linewidth":1.6,
+                            })
+                        if np.nanmin(df[flag_key]) < vmin:
+                            vmin = np.nanmin(df[flag_key])
+                        if np.nanmax(df[flag_key]) > vmax:
+                            vmax = np.nanmax(df[flag_key])
+
+                    pane_spec[-1]["y_groups"][0]["series"].append({
+                        "key":sk,
+                        "label":sk,
+                        "color":sensor_colors[cix],
+                        "linestyle":"-",
+                        "linewidth":1.6,
+                        })
+
                     if np.nanmin(df[sk]) < vmin:
                         vmin = np.nanmin(df[sk])
                     if np.nanmax(df[sk]) > vmax:
